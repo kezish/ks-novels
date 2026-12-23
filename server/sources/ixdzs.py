@@ -1,6 +1,8 @@
 """ixdzs.tw: search, new-book sitemap, metadata, and ZIP download entry."""
 from datetime import datetime
 from threading import Lock
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode, urlsplit, parse_qs
 import json
 import re
@@ -13,6 +15,36 @@ SITE = "sk_ixdzs"
 SOURCE = "ixdzs"
 SITEMAP = BASE + "/sitemap/newbooks.xml"
 PAGE_SIZE = 40
+BG_CATEGORIES = frozenset(("現代言情", "古代言情"))
+CACHE_LIMIT = 1024
+
+
+def orientation_of(category, tags=()):
+    """Only claim an orientation when the source category or explicit tags support it."""
+    markers = {re.sub(r"\s+", "", x).casefold() for x in tags}
+    if markers.intersection({"無cp", "无cp", "無cp向", "无cp向", "無感情線", "无感情线"}):
+        return "ncp"
+    if markers.intersection({"gl", "百合", "純百合", "纯百合", "雙女主", "双女主", "女女"}):
+        return "gl"
+    if markers.intersection({"bl", "耽美", "雙男主", "双男主", "男男"}):
+        return "bl"
+    if category == "耽美純愛":
+        return "bl"
+    if category in BG_CATEGORIES:
+        return "romance"
+    if category == "二次元同人":
+        return "fanfic"
+    return ""
+
+
+def tags_from(root):
+    group = first(root, "div", "tags")
+    return tuple(clean(a.text()) for em in group.find("em") for a in em.find("a") if clean(a.text()))
+
+
+def is_bg(meta):
+    return meta.category in BG_CATEGORIES and meta.orientation == "romance"
+
 
 
 def book_url(raw):
@@ -80,7 +112,9 @@ def parse_detail(html, entry):
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
                 published = value
             break
-    return Metadata(title, author, category or entry.category, description[:30000], published)
+    category = category or entry.category
+    return Metadata(title, author, category, description[:30000], published,
+                    orientation_of(category, tags_from(root)))
 
 
 def parse_results(html, keyword, page):
@@ -138,6 +172,13 @@ class Ixdzs:
     def metadata(self, entry):
         return parse_detail(self.http.get(book_url(entry.url)), entry)
 
+    def include(self, metadata):
+        return is_bg(metadata)
+
+    def include_category(self, category):
+        # Existing rows from an older release can be pruned using their stored category.
+        return category in BG_CATEGORIES
+
     def download(self, url):
         return "queued", book_url(url)
 
@@ -146,26 +187,74 @@ class Searcher:
     def __init__(self):
         self.http = HTTP({"ixdzs.tw"}, interval=2.0)
         self.lock = Lock()
+        self.details = OrderedDict()
 
-    def search(self, keyword, page=1):
+    def detail(self, url):
+        url = book_url(url)
+        with self.lock:
+            cached = self.details.get(url)
+            if cached is not None:
+                self.details.move_to_end(url)
+                return cached
+        source = Ixdzs()
+        info = source.metadata(Entry(book_id(url), url, "", "", "", "", "new_book"))
+        with self.lock:
+            self.details[url] = info
+            self.details.move_to_end(url)
+            while len(self.details) > CACHE_LIMIT:
+                self.details.popitem(last=False)
+        return info
+
+    def search(self, keyword, page=1, category=""):
         if not keyword.strip() or page < 1 or page > 500:
             return [], {"state": "failed", "count": 0, "message": "搜索参数无效"}
-        with self.lock:
-            url = BASE + "/bsearch?" + urlencode({"q": keyword, "page": page})
-            try:
+        url = BASE + "/bsearch?" + urlencode({"q": keyword, "page": page})
+        try:
+            # The list itself has no genre metadata.
+            with self.lock:
                 rows, more = parse_results(self.http.get(url), keyword, page)
-                return rows, {"state": "completed", "count": len(rows),
-                              "pages": 1, "next_page": page + 1 if more else None}
-            except Exception as exc:
-                return [], {"state": "failed", "count": 0,
-                            "message": "爱下电子书搜索暂不可用：" + str(exc)[:100]}
+        except Exception as exc:
+            return [], {"state": "failed", "count": 0,
+                        "message": "爱下电子书搜索暂不可用：" + str(exc)[:100]}
+        errors = 0
+        if category:
+            # Fetch individual book pages only for category-filtered searches.
+            # Three bounded workers prevent 20 serial HTTP round-trips.
+            def enrich(row):
+                try:
+                    info = self.detail(row["book_url"])
+                    row = {**row, "category": info.category,
+                           "orientation": info.orientation, "published": info.uploaded}
+                    return row, None
+                except Exception as exc:
+                    return None, exc
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                responses = list(pool.map(enrich, rows))
+            errors = sum(error is not None for _, error in responses)
+            rows = [row for row, error in responses
+                    if row is not None and
+                    (row["orientation"] == category or
+                     (category == "fanfic" and row["category"] == "二次元同人"))]
+        else:
+            with self.lock:
+                cached = dict(self.details)
+            rows = [{**row, "category": cached[row["book_url"]].category,
+                     "orientation": cached[row["book_url"]].orientation,
+                     "published": cached[row["book_url"]].uploaded}
+                    if row["book_url"] in cached else row for row in rows]
+        status = {"state": "failed" if errors and not rows else "completed",
+                  "count": len(rows), "pages": 1,
+                  "next_page": page + 1 if more else None}
+        if errors:
+            status["message"] = f"{errors} 本详情读取失败，已跳过无法确认分类的结果"
+        return rows, status
 
 
 SEARCHER = Searcher()
 
 
 def read_intro(url):
-    entry = Entry(book_id(url), book_url(url), "", "", "", "", "new_book")
-    meta = Ixdzs().metadata(entry)
+    meta = SEARCHER.detail(url)
     return {"title": meta.title, "author": meta.author,
-            "description": meta.description, "kind": "site"}
+            "description": meta.description, "category": meta.category,
+            "orientation": meta.orientation, "kind": "site"}

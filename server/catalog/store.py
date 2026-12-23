@@ -35,6 +35,10 @@ def init(path):
           book_id INTEGER NOT NULL REFERENCES books(id), url TEXT NOT NULL, uploaded TEXT NOT NULL,
           title TEXT NOT NULL, author TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL,
           first_seen TEXT NOT NULL, PRIMARY KEY(source,external_id));
+        CREATE TABLE IF NOT EXISTS source_rejections(
+          source TEXT NOT NULL, external_id TEXT NOT NULL,
+          category TEXT NOT NULL, checked_at TEXT NOT NULL,
+          PRIMARY KEY(source, external_id));
         CREATE TABLE IF NOT EXISTS memberships(source TEXT NOT NULL, external_id TEXT NOT NULL, mode TEXT NOT NULL,
           PRIMARY KEY(source,external_id,mode), FOREIGN KEY(source,external_id) REFERENCES book_sources(source,external_id));
         CREATE TABLE IF NOT EXISTS sync_state(source TEXT, mode TEXT, success_at TEXT NOT NULL,
@@ -50,6 +54,28 @@ def init(path):
 
 def existing(db,source,external_id):
     return db.execute('SELECT * FROM book_sources WHERE source=? AND external_id=?',(source,external_id)).fetchone()
+
+
+def prune_out_of_scope(db, source, accepts_category, checked_at):
+    """Drop legacy out-of-scope source links, preserving other sources and shared books."""
+    old = db.execute(
+        'SELECT external_id,book_id,category FROM book_sources WHERE source=?',
+        (source,)).fetchall()
+    for row in old:
+        if accepts_category(row['category']):
+            continue
+        db.execute('INSERT OR IGNORE INTO source_rejections VALUES(?,?,?,?)',
+                   (source,row['external_id'],row['category'],checked_at))
+        db.execute('DELETE FROM memberships WHERE source=? AND external_id=?',
+                   (source,row['external_id']))
+        db.execute('DELETE FROM book_sources WHERE source=? AND external_id=?',
+                   (source,row['external_id']))
+        bid=row['book_id']
+        if not db.execute('SELECT 1 FROM book_sources WHERE book_id=? LIMIT 1',(bid,)).fetchone():
+            db.execute('DELETE FROM edition_items WHERE book_id=?',(bid,))
+            db.execute('DELETE FROM dedup_candidates WHERE book_id=? OR candidate_id=?',(bid,bid))
+            db.execute('DELETE FROM books WHERE id=?',(bid,))
+
 
 def upsert(db,source,entry,meta,seen):
     row=existing(db,source,entry.external_id)

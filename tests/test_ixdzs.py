@@ -136,3 +136,136 @@ class SourceTests(unittest.TestCase):
                          "https://down7.ixdzs8.tw/1_tw.zip")
         with self.assertRaises(ValueError):
             downloader.extract_txt(archive("junk",name="junk.exe"))
+
+class OrientationTests(unittest.TestCase):
+    def test_orientation_rules_and_bg_scope(self):
+        examples=[
+            ("現代言情", (), "romance", True),
+            ("古代言情", (), "romance", True),
+            ("耽美純愛", (), "bl", False),
+            ("二次元同人", (), "fanfic", False),
+            ("現代言情", ("百合",), "gl", False),
+            ("古代言情", ("雙男主",), "bl", False),
+            ("現代言情", ("無CP",), "ncp", False),
+            ("二次元同人", ("GL",), "gl", False),
+            ("玄幻奇幻", ("熱血",), "", False),
+        ]
+        for category,tags,want,accepted in examples:
+            with self.subTest(category=category,tags=tags):
+                orientation=ixdzs.orientation_of(category,tags)
+                self.assertEqual(orientation,want)
+                meta=ixdzs.Metadata("測試","作者",category,"簡介","2026-12-23",orientation)
+                self.assertEqual(ixdzs.is_bg(meta),accepted)
+
+    def test_html_tag_orientation(self):
+        e=Entry("665390",SAMPLE,"","","","2026-12-23","new_book")
+        html=detail().replace("耽美純愛","現代言情").replace(
+            '<p id="intro">', '<div class="tags">標籤：<em><a href="/tags/x">百合</a></em></div><p id="intro">')
+        meta=ixdzs.parse_detail(html,e)
+        self.assertEqual(meta.orientation,"gl")
+        self.assertFalse(ixdzs.is_bg(meta))
+        self.assertEqual(ixdzs.parse_detail(detail(),e).orientation,"bl")
+
+    def test_search_detail_cache(self):
+        source=ixdzs.Searcher()
+        info=ixdzs.Metadata("標題","作者","古代言情","文案","2026-12-23","romance")
+        with patch.object(ixdzs.Ixdzs,"metadata",return_value=info) as fetch:
+            self.assertEqual(source.detail(SAMPLE),info)
+            self.assertEqual(source.detail(SAMPLE),info)
+            fetch.assert_called_once()
+
+    def test_search_filter_and_cached_metadata(self):
+        source=ixdzs.Searcher()
+        original=search_page(next_page=True)
+        with patch.object(source.http,"get",return_value=original) as get, patch.object(source,"detail") as read:
+            read.return_value=ixdzs.Metadata("書名","作者","現代言情","簡介","2026-12-23","romance")
+            results,status=source.search("重生",1,"romance")
+            self.assertEqual(len(results),1)
+            self.assertEqual(results[0]["orientation"],"romance")
+            self.assertEqual(results[0]["category"],"現代言情")
+            self.assertEqual(status["next_page"],2)
+            rows,state=source.search("重生",1,"bl")
+            self.assertEqual(rows,[])
+            self.assertEqual(state["next_page"],2)
+            self.assertEqual(read.call_count,2)
+            self.assertEqual(get.call_count,2)
+        with patch.object(source.http,"get",return_value=original),patch.object(source,"detail",side_effect=OSError("failed")):
+            rows,status=source.search("重生",1,"romance")
+            self.assertEqual(rows,[])
+            self.assertEqual(status["state"],"failed")
+            self.assertIn("失败",status["message"])
+
+    def test_bridge_filtered_search_and_detail(self):
+        import sourcekit_bridge as bridge
+        from unittest.mock import AsyncMock
+        from sources import ixdzs as site
+        result=([{"site":site.SITE, "book_url":SAMPLE,"title":"测试",
+                  "category":"現代言情","orientation":"romance"}],
+                {"state":"completed","count":1,"next_page":2})
+        with patch.object(bridge, "BIN", "/fake"),patch.object(site.SEARCHER,"search",return_value=result) as search:
+            rows=__import__("asyncio").run(bridge.search("测试",[site.SITE],category="romance"))
+            self.assertEqual(len(rows["results"]),1)
+            search.assert_called_once_with("测试",1,"romance")
+            excluded=__import__("asyncio").run(bridge.search("测试",[site.SITE],category="male"))
+            self.assertEqual(excluded["statuses"][site.SITE]["state"],"unsupported")
+            self.assertEqual(search.call_count,1)
+
+
+class CatalogScopeTests(unittest.TestCase):
+    def test_bg_only_and_negative_cache(self):
+        from catalog.sync import sync
+        from catalog.store import connect,init
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        entries=[
+            Entry(str(i),f"https://ixdzs.tw/read/{i}/","","","","2026-12-23","new_book")
+            for i in (1,2,3)]
+        src=ixdzs.Ixdzs()
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"catalog.sqlite3"
+            stamp=datetime(2026,12,23,12,0,tzinfo=ZoneInfo("Asia/Singapore"))
+            def metadata(e):
+                cats={"1":"現代言情","2":"耽美純愛","3":"古代言情"}
+                category=cats[e.external_id]
+                return ixdzs.Metadata("測試"+e.external_id,"作者"+e.external_id,
+                                      category,"簡介",e.uploaded,
+                                      ixdzs.orientation_of(category))
+            with patch.object(src,"page",return_value=(entries,False)),\
+                 patch.object(src,"metadata",side_effect=metadata) as read,\
+                 patch("catalog.sync.now",return_value=stamp):
+                runs=sync(db,{src.source_id:src},max_pages=2)
+                self.assertTrue(runs[0][2],runs)
+                self.assertEqual(read.call_count,3)
+                runs=sync(db,{src.source_id:src},max_pages=2)
+                self.assertTrue(runs[0][2],runs)
+                self.assertEqual(read.call_count,3)
+            with connect(db) as conn:
+                self.assertEqual([r["external_id"] for r in conn.execute(
+                    "SELECT external_id FROM book_sources ORDER BY external_id")],["1","3"])
+                self.assertEqual([r["external_id"] for r in conn.execute(
+                    "SELECT external_id FROM source_rejections")],["2"])
+
+    def test_prune_legacy_and_preserve_other_source(self):
+        from catalog.store import connect,init,upsert,prune_out_of_scope
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"catalog.sqlite3"
+            init(path)
+            with connect(path) as db:
+                bad=Entry("1","https://ixdzs.tw/read/1/","不合","作者一",
+                          "耽美純愛","2026-12-23","new_book")
+                shared=Entry("2","https://ixdzs.tw/read/2/","共享","作者二",
+                             "耽美純愛","2026-12-23","new_book")
+                good=Entry("3","https://ixdzs.tw/read/3/","言情","作者三",
+                           "現代言情","2026-12-23","new_book")
+                for e in (bad,shared,good):
+                    upsert(db,"ixdzs",e,ixdzs.Metadata(e.title,e.author,e.category,"簡介","2026-12-23"),"2026-12-23")
+                other=Entry("99","https://www.ijjxsxzw.com/txt/99.html","共享","作者二",
+                            "耽美純愛","2026-12-23","latest_upload")
+                upsert(db,"jiujiu",other,ixdzs.Metadata(other.title,other.author,other.category,
+                                                        "簡介","2026-12-23"),"2026-12-23")
+                self.assertEqual(db.execute("SELECT count(*) FROM books").fetchone()[0],3)
+                prune_out_of_scope(db,"ixdzs",ixdzs.Ixdzs().include_category,"2026-12-23")
+                self.assertEqual(db.execute("SELECT count(*) FROM books").fetchone()[0],2)
+                self.assertEqual(db.execute("SELECT count(*) FROM memberships WHERE source='ixdzs'").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM book_sources WHERE source='jiujiu'").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM source_rejections").fetchone()[0],2)
