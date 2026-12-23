@@ -43,9 +43,12 @@ def catalog_lookup(path,source,external_id):
     if source not in ("52shuku","jiujiu","ixdzs") or not path.exists():return None
     from catalog.store import connect
     with connect(path) as db:
-        row=db.execute("SELECT title,author,description FROM book_sources WHERE source=? AND external_id=?",(source,external_id)).fetchone()
+        row=db.execute("SELECT title,author,category,description FROM book_sources WHERE source=? AND external_id=?",(source,external_id)).fetchone()
     if row and row["description"].strip():
-        return {**dict(row),"kind":"catalog"}
+        value={**dict(row),"kind":"catalog"}
+        if source=="ixdzs":
+            value["orientation"]=ixdzs.orientation_of(value["category"])
+        return value
     return None
 
 def read52(url):

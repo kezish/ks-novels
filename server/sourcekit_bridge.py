@@ -150,7 +150,8 @@ async def search(keyword,sites,catalog_path=None,cursors=None,category="",order=
         raise HTTPException(422,"无效搜索参数")
     if (category and category not in CATEGORIES) or order not in ("relevance","newest","oldest"):
         raise HTTPException(422,"无效筛选或排序")
-    eligible=[s for s in sites if not category or (s=="sk_shuku52" and category!="ncp") or (s==CATALOG_SITE and category in LOCAL_CATEGORIES)]
+    eligible=[s for s in sites if not category or (s=="sk_shuku52" and category!="ncp") or (s==CATALOG_SITE and category in LOCAL_CATEGORIES) or
+              (s==ixdzs.SITE and category in ("romance","bl","gl","ncp","fanfic"))]
     skipped={s:{"state":"unsupported","count":0,"message":"该书源暂不支持此类型筛选"} for s in sites if s not in eligible}
     live=[s for s in eligible if s in SITES]
     result={"results":[],"statuses":{}}
@@ -172,7 +173,10 @@ async def search(keyword,sites,catalog_path=None,cursors=None,category="",order=
         result["results"].extend(rows)
         result["statuses"][wx256.SITE]=status
     if ixdzs.SITE in eligible:
-        rows,status=await asyncio.to_thread(ixdzs.SEARCHER.search,keyword,cursors.get(ixdzs.SITE,1))
+        params=(keyword,cursors.get(ixdzs.SITE,1))
+        if category:
+            params+= (category,)
+        rows,status=await asyncio.to_thread(ixdzs.SEARCHER.search,*params)
         result["results"].extend(rows)
         result["statuses"][ixdzs.SITE]=status
     result["statuses"].update(skipped)

@@ -432,7 +432,7 @@ async function setupSourceKit() {
     let activeKeyword="",activeCategory="",activeOrder="newest",seen=new Set(),totals={},cursors={},states={};
     function explainFilters(){
       const c=categoryInput.value;
-      filterNote.textContent=c==="ncp"?"仅久久本地书单支持无CP分类。":["romance","fanfic"].includes(c)?"52原站及久久明确分类；其他书源暂不参与筛选。":c?"仅52书库支持此分类；256等其他书源暂不参与筛选。":"52、久久、256、爱下电子书按已获取的发布 / 上传时间排序；无日期结果置后。";
+      filterNote.textContent=c==="male"?"爱下电子书没有明确男频性向标记，暂不参与男频筛选。":c?"爱下电子书按书籍详情的原站分类和明确标签筛选，首次筛选会补取详情。":"52、久久、256、爱下电子书按已获取的发布 / 上传时间排序；无日期结果置后。";
       if(orderInput.value==="relevance"&&!c)filterNote.textContent="";
     }
     categoryInput.addEventListener("change",explainFilters);
@@ -463,7 +463,19 @@ async function setupSourceKit() {
           main.append(el("span","book-title",row.title||row.book_url));
           const meta=el("div","book-meta");
           meta.append(el("span","",(row.author||"未知作者")),el("span","source-note","· "+(info.sites[row.site]||row.site)));
-          if(row.category){const genre=el("span","genre",row.category);genre.dataset.genre=row.category.includes("百合")?"百合":row.category.includes("耽美")?"耽美":row.category.includes("言情")?"言情":row.category.includes("无CP")?"无CP":row.category;meta.prepend(genre);}
+          const orientationNames={romance:"BG",bl:"耽美",gl:"百合",ncp:"无CP",fanfic:"同人"};
+          function addClassification(category,orientation){
+            if(category&&!meta.querySelector("[data-source-category]")){
+              const genre=el("span","genre",category);genre.dataset.sourceCategory="1";
+              genre.dataset.genre=category.includes("百合")?"百合":category.includes("耽美")?"耽美":category.includes("言情")?"言情":category;
+              meta.prepend(genre);
+            }
+            if(orientationNames[orientation]&&!meta.querySelector("[data-source-orientation]")){
+              const label=el("span","genre",orientationNames[orientation]);label.dataset.sourceOrientation="1";
+              label.dataset.genre=orientationNames[orientation];meta.prepend(label);
+            }
+          }
+          addClassification(row.category,row.orientation);
           if(row.published)meta.append(el("span","source-note",row.published));
           main.append(meta);summary.append(main,el("span","chevron","⌄"));
           const desc=el("div","desc"),description=el("div","desc-copy","展开后读取简介"),note=el("div","search-note"),detail=el("div","desc-actions");
@@ -475,6 +487,7 @@ async function setupSourceKit() {
             try {
               const data=await request("/api/sourcekit/detail?"+new URLSearchParams({site:row.site,url:row.book_url}));
               description.textContent=data.description||"原站暂无简介";
+              addClassification(data.category,data.orientation);
               note.textContent=data.kind==="excerpt"?"详情页简介（未能识别完整简介边界）":"";
               loaded=true;
             }catch(err){

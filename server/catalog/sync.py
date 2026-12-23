@@ -1,6 +1,6 @@
 """Periodic metadata-only sync with independent watermarks and recovery overlap."""
 from datetime import datetime,timedelta
-from .store import connect,init,now,existing,upsert
+from .store import connect,init,now,existing,upsert,prune_out_of_scope
 from sources.registry import registry
 from .progress import Progress
 
@@ -11,6 +11,11 @@ def sync(path, adapters=None, max_pages=120):
     progress=Progress(path,adapters)
     stage_index=0
     for source,adapter in adapters.items():
+        include = getattr(adapter, 'include', None)
+        accepts_category = getattr(adapter, 'include_category', None)
+        if accepts_category is not None:
+            with connect(path) as db:
+                prune_out_of_scope(db, source, accepts_category, now().isoformat())
         for mode in adapter.modes:
             stamp=now()
             with connect(path) as db:
@@ -44,11 +49,24 @@ def sync(path, adapters=None, max_pages=120):
                         old=False
                         with connect(path) as db:
                             known=existing(db,source,e.external_id)
+                            rejected=(db.execute(
+                                'SELECT 1 FROM source_rejections WHERE source=? AND external_id=?',
+                                (source,e.external_id)).fetchone() if include is not None else None)
+                        if rejected:
+                            progress.write()
+                            continue
                         try:
                             meta=adapter.metadata(e) if not known else None
                         except Exception as exc:
                             failures.append(f'{e.external_id}: {exc}')
                             stage['errors']+=1
+                            progress.write()
+                            continue
+                        if meta is not None and include is not None and not include(meta):
+                            with connect(path) as db:
+                                db.execute(
+                                    'INSERT OR REPLACE INTO source_rejections VALUES(?,?,?,?)',
+                                    (source,e.external_id,meta.category,now().isoformat()))
                             progress.write()
                             continue
                         with connect(path) as db:

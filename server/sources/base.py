@@ -25,6 +25,7 @@ class Metadata:
     category: str
     description: str
     uploaded: str
+    orientation: str = ''
 
 class SourceAdapter(Protocol):
     source_id: str

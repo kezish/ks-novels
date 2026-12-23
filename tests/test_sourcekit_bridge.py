@@ -85,7 +85,8 @@ printf '%s' '{"results":[{"site":"sk_biquge5","title":"合成","author":"作者"
         rows=[{"site":"sk_shuku52","category":"GL百合","published":"2026-01-01","title":"old"},
               {"site":"sk_shuku52","category":"GL百合","published":"2026-11-24","title":"new"}]
         mock=AsyncMock(return_value={"results":rows,"statuses":{"sk_shuku52":{"state":"completed","count":2,"next_page":4}}})
-        with patch.object(b,"BIN","/fake"),patch.object(b,"search_live",mock):
+        with patch.object(b,"BIN","/fake"),patch.object(b,"search_live",mock),             patch.object(b.ixdzs.SEARCHER,"search",
+                          return_value=([],{"state":"completed","count":0,"next_page":None})):
             r=asyncio.run(b.search("重生",list(b.ALL_SITES),category="gl",order="newest"))
             self.assertEqual([x["title"] for x in r["results"]],["new","old"])
             self.assertEqual(r["statuses"]["sk_czbooks"]["state"],"unsupported")
@@ -105,7 +106,8 @@ printf '%s' '{"results":[{"site":"sk_biquge5","title":"合成","author":"作者"
                 for i,cat,day in [(1,"无CP向","2026-01-01"),(2,"现代言情","2026-11-23"),(3,"无CP向","2026-11-24")]:
                     e=Entry(str(i),f"https://www.ijjxsxzw.com/txt/{i}.html",f"重生小说{i}","作者",cat,day,"latest_upload")
                     upsert(db,"jiujiu",e,Metadata(e.title,e.author,cat,"合成简介",day),"2026-11-24")
-            with patch.object(b,"BIN","/fake"):
+            with patch.object(b,"BIN","/fake"),patch.object(
+                b.ixdzs.SEARCHER,"search",return_value=([],{"state":"completed","count":0,"next_page":None})):
                 r=asyncio.run(b.search("重生",list(b.ALL_SITES),path,category="ncp",order="newest"))
                 self.assertEqual([x["published"] for x in r["results"]],["2026-11-24","2026-01-01"])
                 self.assertEqual(r["statuses"]["sk_shuku52"]["state"],"unsupported")
