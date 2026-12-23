@@ -65,6 +65,21 @@ class SourceTests(unittest.TestCase):
                 self.assertEqual(len(result["results"]),1)
                 self.assertEqual(result["statuses"][ixdzs.SITE]["next_page"],2)
 
+    def test_queued_download_cli_import_without_pythonpath(self):
+        """Reproduce the exact queue invocation, not an in-process import."""
+        import os
+        import subprocess
+        import sys
+        import sourcekit_bridge as bridge
+        with tempfile.TemporaryDirectory() as work:
+            cmd=bridge.command(SAMPLE,Path(work)/"books",Path(work)/"data")
+            self.assertEqual(cmd[1].split("/")[-1],"ixdzs_download_cli.py")
+            result=subprocess.run([*cmd[:2],"--help"],cwd=work,env={
+                key:value for key,value in os.environ.items() if key!="PYTHONPATH"},
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=15)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("--output-dir",result.stdout)
+
     def test_url_safety_and_registry(self):
         self.assertIn("ixdzs", registry())
         self.assertEqual(ixdzs.book_url(SAMPLE), SAMPLE)
