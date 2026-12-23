@@ -92,7 +92,7 @@ Release path: test/commit here → update pinned commit/hash in
 `nixos-config` → Nix eval/build → remote `nixos-rebuild test` → verify
 Caddy and NaiveProxy → merge → `nixos-rebuild switch`.
 
-## 每日新书（双书源）
+## 每日新书（多书源）
 
 访问 /daily 查看每日书单，展开简介后下载。久久原站下载页在点击时解析
 download_1 原生 TXT 链接并直接跳转，不要求预置登录 Cookie。52书库通过既有
@@ -100,6 +100,7 @@ Go 队列按需生成单本 TXT，完成后保存或手动点击保存。原批�
 
 - 久久：女生大类最新上传与只看新书两个榜单。
 - 52：言情栏目（含部分无CP）；第一阅读页仅提取第一章前的完整简介。
+- 爱下电子书（ixdzs.tw）：通过网站的 `sitemap/newbooks.xml` 获取最近入库作品（避免把章节更新当作新书）；通过 `/bsearch` 提供站内搜索。书籍下载使用网站原生 ZIP 入口，服务端解压并将 GB18030/Big5/UTF-8 TXT 统一转成 UTF-8，再经现有下载队列返回独立 TXT。
 - SQLite catalog.sqlite3 独立于 jobs.sqlite3；按书源ID及书名/作者标准化去重，
   保留来源，保守模糊匹配并记录疑似重复。
 - 采集窗口初始七天，成功后保留48小时重叠；失败不推进水位；每日书单按
@@ -112,7 +113,7 @@ Go 队列按需生成单本 TXT，完成后保存或手动点击保存。原批�
     NOVELS_DATA_DIR=/var/lib/novels-web PYTHONPATH=server python -m catalog.cli daily
 
 新增书源实现 server/sources/base.py 的 SourceAdapter 并注册于 registry.py。
-原生下载及现有52队列下载已支持，其他生成型下载器需增加对应下载包装。
+原生下载及现有52队列下载已支持，其他生成型下载器需增加对应下载包装；爱下电子书的下载包装位于 `server/sources/ixdzs_download.py`。
 
 
 生产环境的服务、定时任务及部署配置统一维护于 kezish/nixos-config。应用只提供一次性采集与发布 CLI，不包含独立的调度器。
