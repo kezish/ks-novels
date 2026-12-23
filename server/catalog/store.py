@@ -1,6 +1,7 @@
 """Catalog persistence; original source identity never discarded."""
 import sqlite3
 from .dedup import normalize as normalized, category, match
+from .recommendations import refresh_existing, update_match, topics_for
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -35,6 +36,16 @@ def init(path):
           book_id INTEGER NOT NULL REFERENCES books(id), url TEXT NOT NULL, uploaded TEXT NOT NULL,
           title TEXT NOT NULL, author TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL,
           first_seen TEXT NOT NULL, PRIMARY KEY(source,external_id));
+        CREATE TABLE IF NOT EXISTS recommendation_policy(
+          id INTEGER PRIMARY KEY CHECK(id=1), rules_version INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS recommendation_matches(
+          book_id INTEGER PRIMARY KEY REFERENCES books(id),
+          topics TEXT NOT NULL, rule_version INTEGER NOT NULL, matched_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS recommendation_outbox(
+          book_id INTEGER PRIMARY KEY REFERENCES books(id),
+          day TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+          sent_at TEXT NOT NULL DEFAULT '', attempt_count INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS source_rejections(
           source TEXT NOT NULL, external_id TEXT NOT NULL,
           category TEXT NOT NULL, checked_at TEXT NOT NULL,
@@ -74,6 +85,8 @@ def prune_out_of_scope(db, source, accepts_category, checked_at):
         if not db.execute('SELECT 1 FROM book_sources WHERE book_id=? LIMIT 1',(bid,)).fetchone():
             db.execute('DELETE FROM edition_items WHERE book_id=?',(bid,))
             db.execute('DELETE FROM dedup_candidates WHERE book_id=? OR candidate_id=?',(bid,bid))
+            db.execute('DELETE FROM recommendation_outbox WHERE book_id=?',(bid,))
+            db.execute('DELETE FROM recommendation_matches WHERE book_id=?',(bid,))
             db.execute('DELETE FROM books WHERE id=?',(bid,))
 
 
@@ -92,7 +105,15 @@ def upsert(db,source,entry,meta,seen):
         db.execute('UPDATE books SET description=CASE WHEN length(description)<? THEN ? ELSE description END, category=CASE WHEN category IN ("","未分类") THEN ? ELSE category END WHERE id=?',
             (len(meta.description),meta.description,category(meta.category),bid))
     db.execute('INSERT OR IGNORE INTO memberships VALUES(?,?,?)',(source,entry.external_id,entry.mode))
+    update_match(db,bid,seen)
     return bid
+
+def enqueue_recommendations(db,day):
+    """Idempotently enqueue each new recommended book once across all editions."""
+    db.execute("""INSERT OR IGNORE INTO recommendation_outbox(book_id,day)
+      SELECT m.book_id, ? FROM recommendation_matches m
+      JOIN edition_items i ON i.book_id=m.book_id AND i.day=?""",(day,day))
+
 
 def publish(path, day=None):
     stamp=now().isoformat()
@@ -107,6 +128,7 @@ def publish(path, day=None):
         db.execute('INSERT INTO editions VALUES(?,?,?)',(day,stamp,int(partial)))
         db.execute('INSERT INTO edition_items SELECT ?,id FROM books WHERE first_seen<=? AND id NOT IN(SELECT book_id FROM edition_items)',(day,stamp))
         db.execute('INSERT INTO notification_outbox(day) VALUES(?)',(day,))
+        enqueue_recommendations(db,day)
     return True
 
 def active_edition(db):
@@ -120,10 +142,12 @@ def append_active(path):
         day=active_edition(db)
         if day is None:
             return 0
-        return db.execute("""INSERT INTO edition_items
+        count=db.execute("""INSERT INTO edition_items
           SELECT ?,id FROM books WHERE first_seen<=?
           AND NOT EXISTS (SELECT 1 FROM edition_items i WHERE i.book_id=books.id)""",
           (day,now().isoformat())).rowcount
+        enqueue_recommendations(db,day)
+        return count
 
 def books_for(db,day,*,preview=False):
     if preview:
@@ -139,6 +163,7 @@ def books_for(db,day,*,preview=False):
     for r in rows:
         b={k:r[k] for k in ('id','title','author','category','description','first_seen')}
         b['sources']=[]
+        b['recommendation_topics']=topics_for(db,r['id'])
         for s in db.execute('SELECT source,external_id,uploaded,url FROM book_sources WHERE book_id=? ORDER BY source',(r['id'],)):
             item=dict(s)
             adapter=adapters.get(s['source'])

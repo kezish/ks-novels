@@ -412,19 +412,46 @@ async function setupSourceKit() {
       sources.append(label);
     }
     const dialog=document.querySelector("#source-dialog");
+    const selectedSources=()=>[...sources.querySelectorAll("input:checked")].map(node=>node.value);
+    let previousSourceSelection=selectedSources().join("|");
     function sourceSummary(){
       const n=sources.querySelectorAll("input:checked").length,total=Object.keys(info.sites).length;
-      document.querySelector("#source-summary").textContent=n===total?"全部 "+n+" 个":n+" 个";
+      const selected=[...sources.querySelectorAll("input:checked")];
+      document.querySelector("#source-summary").textContent=n===total?"全部 "+n+" 个":
+        n===1?(info.sites[selected[0].value]||"1 个"):n+" 个";
       document.querySelector("#selected-count").textContent="已选 "+n+" / "+total;
       document.querySelector("#toggle-all").textContent=n===total?"取消全选":"全部选择";
     }
-    sources.addEventListener("change",sourceSummary);
+    function updateSelection(input, wasAllSelected){
+      const all=[...sources.querySelectorAll("input")];
+      // "全部" is the initial view. The first tap picks that source alone.
+      if(wasAllSelected && input && !input.checked){
+        all.forEach(node=>node.checked=node===input);
+      }
+      sourceSummary();
+    }
+    let allSelectedBefore=true;
+    sources.addEventListener("change",event=>{
+      if(event.target.matches('input[type="checkbox"]')){
+        updateSelection(event.target,allSelectedBefore);
+        allSelectedBefore=sources.querySelectorAll("input:checked").length===Object.keys(info.sites).length;
+      }
+    });
     document.querySelector("#toggle-all").onclick=()=>{
       const all=[...sources.querySelectorAll("input")],checked=all.every(i=>i.checked);
-      all.forEach(i=>i.checked=!checked);sourceSummary();
+      all.forEach(i=>i.checked=!checked);
+      allSelectedBefore=!checked;
+      sourceSummary();
     };
     document.querySelector("#open-sources").onclick=()=>dialog.showModal();
+    function applySourceChange(){
+      const current=selectedSources().join("|");
+      // Apply the changed sources to existing results after closing the dialog.
+      if(activeKeyword&&current&&current!==previousSourceSelection&&!searchButton.disabled)
+        document.querySelector("#sourcekit-search").requestSubmit();
+    }
     document.querySelector("#source-close").onclick=document.querySelector("#source-done").onclick=()=>dialog.close();
+    dialog.addEventListener("close",applySourceChange);
     dialog.addEventListener("click",e=>{if(e.target===dialog)dialog.close();});
     sourceSummary();
     const activity=document.querySelector("#search-activity"),countNode=document.querySelector("#result-count");
@@ -537,14 +564,19 @@ async function setupSourceKit() {
           manual.target="_blank";manual.rel="noopener noreferrer";results.append(manual);
         }
       }catch(err){activity.textContent="搜索失败";status.textContent="搜索失败："+err.message+(append?"（已保留此前结果，可重试）":"");document.querySelector(".source-report").open=true;}
-      finally{more.hidden=Object.keys(cursors).length===0;searchButton.disabled=false;more.disabled=false;categoryInput.disabled=false;orderInput.disabled=false;}
+      finally{
+        more.hidden=Object.keys(cursors).length===0;searchButton.disabled=false;more.disabled=false;categoryInput.disabled=false;orderInput.disabled=false;
+        if(!dialog.open)applySourceChange();
+      }
     }
     document.querySelector("#sourcekit-search").addEventListener("submit",async event=>{
       event.preventDefault();
       const keyword=document.querySelector("#search-keyword").value.trim();
       const ids=[...sources.querySelectorAll("input:checked")].map(input=>input.value);
       if(!keyword||!ids.length){activity.textContent="请选择书源并输入关键词。";return;}
-      activeKeyword=keyword;activeCategory=categoryInput.value;activeOrder=orderInput.value;await perform(keyword,ids,{},false);
+      activeKeyword=keyword;activeCategory=categoryInput.value;activeOrder=orderInput.value;
+      previousSourceSelection=ids.join("|");
+      await perform(keyword,ids,{},false);
     });
     for(const input of [categoryInput,orderInput])input.addEventListener("change",()=>{
       if(activeKeyword&&!searchButton.disabled)document.querySelector("#sourcekit-search").requestSubmit();
