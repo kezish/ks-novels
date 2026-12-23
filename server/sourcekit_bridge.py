@@ -8,14 +8,14 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit,urlunsplit
 from fastapi import HTTPException
-from sources import wx256
+from sources import wx256, ixdzs
 
 BIN=os.environ.get("NOVELS_SOURCEKIT_BIN","")
 USE_52=os.environ.get("NOVELS_SOURCEKIT_52","0")=="1"
 SITES={"sk_shuku52":"52书库","sk_biquge5":"笔趣阁5","sk_czbooks":"小说狂人"}
 SEARCH_LIMIT=asyncio.Semaphore(2)
 CATALOG_SITE="sk_jiujiu"
-ALL_SITES={**SITES,CATALOG_SITE:"久久小说（本地书单）",wx256.SITE:"256文学"}
+ALL_SITES={**SITES,CATALOG_SITE:"久久小说（本地书单）",wx256.SITE:"256文学",ixdzs.SITE:"爱下电子书"}
 CATEGORIES={"romance":"言情","bl":"耽美","gl":"百合","fanfic":"综漫","male":"男频","ncp":"无CP"}
 # Local catalog categories are not interchangeable with relationship tags.
 LOCAL_CATEGORIES={"ncp":("无CP向",),"romance":("现代言情","总裁豪门"),"fanfic":("同人小说",)}
@@ -33,6 +33,9 @@ def classify(url):
         return "sk_shuku52"
     if host=="www.biquge5.com" and re.fullmatch(r"/[\d_]+/?",u.path):
         return "sk_biquge5"
+    if host=="ixdzs.tw":
+        ixdzs.book_url(url)
+        return ixdzs.SITE
     if host=="www.256wx.org":
         wx256.book_url(url)
         return wx256.SITE
@@ -45,11 +48,14 @@ def normalize_external(url):
     site=classify(url)
     if site=="sk_shuku52":raise ValueError("52书库由原有URL校验处理")
     if site==wx256.SITE:return wx256.book_url(url)
+    if site==ixdzs.SITE:return ixdzs.book_url(url)
     u=urlsplit(url)
     return urlunsplit(("https",u.hostname,u.path,"",""))
 
 def command(url,books,data):
     site=classify(url)
+    if site==ixdzs.SITE:
+        return [sys.executable,str(Path(__file__).resolve().parent/"sources"/"ixdzs_download_cli.py"),url,"--output-dir",str(books)]
     if site==wx256.SITE:
         return [sys.executable,str(Path(__file__).resolve().parent/"sources"/"wx256_download_cli.py"),url,"--output-dir",str(books)]
     if not BIN or (site=="sk_shuku52" and not USE_52):
@@ -151,7 +157,7 @@ async def search(keyword,sites,catalog_path=None,cursors=None,category="",order=
     if live:
         try:result=await search_live(keyword,live,{s:n for s,n in cursors.items() if s in live},category,order)
         except (HTTPException,OSError,asyncio.TimeoutError):
-            if CATALOG_SITE not in sites and wx256.SITE not in sites:raise
+            if CATALOG_SITE not in sites and wx256.SITE not in sites and ixdzs.SITE not in sites:raise
             result["statuses"]={s:{"state":"failed"} for s in live}
     if CATALOG_SITE in eligible:
         if catalog_path is None:raise HTTPException(503,"本地书单不可用")
@@ -165,6 +171,10 @@ async def search(keyword,sites,catalog_path=None,cursors=None,category="",order=
         rows,status=await asyncio.to_thread(wx256.SEARCHER.search,keyword,cursors.get(wx256.SITE,1))
         result["results"].extend(rows)
         result["statuses"][wx256.SITE]=status
+    if ixdzs.SITE in eligible:
+        rows,status=await asyncio.to_thread(ixdzs.SEARCHER.search,keyword,cursors.get(ixdzs.SITE,1))
+        result["results"].extend(rows)
+        result["statuses"][ixdzs.SITE]=status
     result["statuses"].update(skipped)
     if order!="relevance":
         dated=[r for r in result["results"] if r.get("published")]

@@ -432,7 +432,7 @@ async function setupSourceKit() {
     let activeKeyword="",activeCategory="",activeOrder="newest",seen=new Set(),totals={},cursors={},states={};
     function explainFilters(){
       const c=categoryInput.value;
-      filterNote.textContent=c==="ncp"?"仅久久本地书单支持无CP分类。":["romance","fanfic"].includes(c)?"52原站及久久明确分类；其他书源暂不参与筛选。":c?"仅52书库支持此分类；256等其他书源暂不参与筛选。":"52、久久、256按已获取的发布 / 上传时间排序；无日期结果置后。";
+      filterNote.textContent=c==="ncp"?"仅久久本地书单支持无CP分类。":["romance","fanfic"].includes(c)?"52原站及久久明确分类；其他书源暂不参与筛选。":c?"仅52书库支持此分类；256等其他书源暂不参与筛选。":"52、久久、256、爱下电子书按已获取的发布 / 上传时间排序；无日期结果置后。";
       if(orderInput.value==="relevance"&&!c)filterNote.textContent="";
     }
     categoryInput.addEventListener("change",explainFilters);

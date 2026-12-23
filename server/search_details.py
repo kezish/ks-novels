@@ -7,7 +7,7 @@ from collections import OrderedDict
 from urllib.parse import urlsplit
 from fastapi import HTTPException
 import sourcekit_bridge as bridge
-from sources import wx256
+from sources import wx256, ixdzs
 
 CACHE=OrderedDict()
 LOCKS={s:asyncio.Lock() for s in bridge.ALL_SITES}
@@ -19,6 +19,9 @@ def identity(site,url):
         u=urlsplit(url)
         if u.scheme!="https" or u.username or u.password or u.port not in (None,443) or u.query:
             raise ValueError()
+        if site==ixdzs.SITE:
+            canonical=ixdzs.book_url(url)
+            return ixdzs.SOURCE,ixdzs.book_id(url),canonical
         if site==wx256.SITE:
             canonical=wx256.book_url(url)
             return wx256.SITE,canonical.split("/")[-2],canonical
@@ -37,7 +40,7 @@ def identity(site,url):
     raise HTTPException(422,"无效书籍链接")
 
 def catalog_lookup(path,source,external_id):
-    if source not in ("52shuku","jiujiu") or not path.exists():return None
+    if source not in ("52shuku","jiujiu","ixdzs") or not path.exists():return None
     from catalog.store import connect
     with connect(path) as db:
         row=db.execute("SELECT title,author,description FROM book_sources WHERE source=? AND external_id=?",(source,external_id)).fetchone()
@@ -95,7 +98,8 @@ async def detail(site,url,path):
             await asyncio.sleep(max(0,2.5-(time.monotonic()-LAST.get(site,0))))
             LAST[site]=time.monotonic()
             try:
-                if site==wx256.SITE:data=await asyncio.to_thread(wx256.read_intro,canonical)
+                if site==ixdzs.SITE:data=await asyncio.to_thread(ixdzs.read_intro,canonical)
+                elif site==wx256.SITE:data=await asyncio.to_thread(wx256.read_intro,canonical)
                 elif site=="sk_shuku52":data=await asyncio.to_thread(read52,canonical)
                 else:data=await read_engine(canonical)
             except HTTPException:raise
