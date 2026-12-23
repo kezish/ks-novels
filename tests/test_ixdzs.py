@@ -116,15 +116,36 @@ class SourceTests(unittest.TestCase):
     def test_zip_gb18030_and_utf8(self):
         sample="『測試小說』\r\n第1章\r\n繁體內容。"
         for codec in ("gb18030", "utf-8-sig"):
-            value=downloader.extract_txt(archive(sample,codec))
+            value=downloader.extract_txt(archive(sample,codec),convert=lambda s:s)
             self.assertEqual(value.decode("utf8"),sample.replace("\r\n","\n"))
         with tempfile.TemporaryDirectory() as tmp:
             result=downloader.export(SAMPLE,tmp,
                  fetch=lambda u:archive(sample),
-                 title="測試小說")
+                 title="測試小說",convert=lambda s:s)
             self.assertTrue(result.name.endswith("-ixdzs665390.txt"))
             self.assertEqual(result.read_text(encoding="utf8"),sample.replace("\r\n","\n"))
             self.assertFalse(list(Path(tmp).glob("*.zip")))
+
+    def test_simplified_txt_and_filename(self):
+        from unittest.mock import patch
+        sample="網文大神穿成網戀渣攻後，哨兵與嚮導在星際相遇。"
+        def convert(text):
+            for before,after in (("網","网"),("戀","恋"),("後","后"),
+                                 ("與","与"),("嚮導","向导"),("際","际")):
+                text=text.replace(before,after)
+            return text
+        with tempfile.TemporaryDirectory() as tmp:
+            path=downloader.export(SAMPLE,tmp,fetch=lambda u:archive(sample),
+                                   title="網戀渣攻後",convert=convert)
+            self.assertIn("网恋渣攻后",path.name)
+            self.assertEqual(path.read_text("utf-8"),convert(sample))
+
+    def test_real_opencc_if_configured(self):
+        import os
+        if not os.environ.get("NOVELS_OPENCC_BIN"):
+            self.skipTest("OpenCC is supplied via NixOS on production hosts")
+        self.assertEqual(downloader.simplify("星際的哨兵與嚮導信息素"),
+                         "星际的哨兵与向导信息素")
 
     def test_bad_download_and_empty_zip(self):
         for url in ("http://down7.ixdzs8.tw/b.zip",

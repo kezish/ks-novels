@@ -4,6 +4,8 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -47,7 +49,20 @@ def download_archive(url):
     return data
 
 
-def extract_txt(archive):
+def simplify(text):
+    """Convert Taiwanese traditional Chinese to simplified UTF-8 via OpenCC."""
+    executable = os.environ.get("NOVELS_OPENCC_BIN") or shutil.which("opencc")
+    if not executable:
+        raise RuntimeError("OpenCC 未配置：检查 NOVELS_OPENCC_BIN 的 NixOS 部署")
+    proc=subprocess.run([executable,"-c","tw2sp.json"],
+                        input=text.encode("utf-8"),capture_output=True,timeout=120)
+    if proc.returncode:
+        raise RuntimeError("OpenCC 转换失败：" + proc.stderr.decode("utf-8","replace")[:300])
+    return proc.stdout.decode("utf-8")
+
+
+def extract_txt(archive, convert=None):
+    convert = convert or simplify
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         entries = [e for e in z.infolist() if not e.is_dir() and e.filename.lower().endswith(".txt")]
         if not entries or len(entries) > 2000:
@@ -70,10 +85,10 @@ def extract_txt(archive):
             if "\x00" in content:
                 raise ValueError("压缩包中TXT包含二进制数据")
             pieces.append(content.replace("\r\n", "\n").replace("\r", "\n"))
-    return "\n\n".join(pieces).encode("utf-8")
+    return convert("\n\n".join(pieces)).encode("utf-8")
 
 
-def export(url, directory, fetch=None, title=None):
+def export(url, directory, fetch=None, title=None, convert=None):
     url = book_url(url)
     identity = book_id(url)
     if title is None:
@@ -81,12 +96,13 @@ def export(url, directory, fetch=None, title=None):
         detail = source.metadata(Entry(identity, url, "", "", "", "", "new_book"))
         title = detail.title
     body = (fetch or download_archive)(url)
-    content = extract_txt(body)
+    convert = convert or simplify
+    content = extract_txt(body,convert=convert)
     if not content:
         raise ValueError("爱下电子书TXT为空")
     target = Path(directory).resolve()
     target.mkdir(parents=True, exist_ok=True)
-    safe = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", title).strip(" .") or "爱下电子书"
+    safe = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", convert(title)).strip(" .") or "爱下电子书"
     safe = safe.encode("utf-8")[:174].decode("utf-8", "ignore")
     path = target / f"{safe}-ixdzs{identity}.txt"
     temp = None

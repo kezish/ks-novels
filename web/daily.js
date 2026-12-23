@@ -1,12 +1,16 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let books=[], generation=0, live=false, previewStamp=null;
+const KS_RECOMMENDATION="ks_recommendation";
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
 async function req(url,options){const r=await fetch(url,options);if(r.status===401){location.assign("/login?next="+encodeURIComponent(location.pathname));throw Error("登录已过期");}if(!r.ok)throw Error("请求失败 "+r.status);return r.json();}
 function shift(day,n){const d=new Date(day+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}
 function matchingSources(b){return b.sources.filter(s=>(!$("source").value||s.source===$("source").value)&&(!$("mode").value||s.modes.includes($("mode").value)));}
 function uploadDate(b){return matchingSources(b).map(s=>s.uploaded||"").sort().at(-1)||"";}
-function filter(){return books.filter(b=>(!$("category").value||b.category===$("category").value)&&matchingSources(b).length).sort((a,b)=>uploadDate(b).localeCompare(uploadDate(a))||b.id-a.id);}
+function filter(){return books.filter(b=>{
+  const cat=$("category").value;
+  return (!cat||(cat===KS_RECOMMENDATION?(b.recommendation_topics||[]).length>0:b.category===cat))&&matchingSources(b).length;
+}).sort((a,b)=>uploadDate(b).localeCompare(uploadDate(a))||b.id-a.id);}
 function syncTime(value){
   if(!value)return "暂无记录";
   const d=new Date(value);
@@ -49,6 +53,8 @@ function render(){
     const summary=el("summary"),main=el("div",undefined,"book-main"),meta=el("div",undefined,"book-meta");
     const genre=el("span",b.category||"未分类","genre");genre.dataset.genre=b.category||"";
     meta.append(genre,el("span",b.author||"未知作者"),el("span","· "+b.sources.map(s=>s.label||s.source).join(" / "),"source-note"));
+    if((b.recommendation_topics||[]).length)
+      meta.append(el("span","推荐："+b.recommendation_topics.join(" / "),"source-note"));
     const uploaded=uploadDate(b);if(uploaded)meta.append(el("span",uploaded.slice(0,16),"source-note upload-date"));
     main.append(el("span",b.title,"book-title"),meta);summary.append(main,el("span","⌄","chevron"));d.append(summary);
     const desc=el("div",undefined,"desc"),copy=el("div",b.description||"暂无简介","desc-copy"),actions=el("div",undefined,"desc-actions");
@@ -91,7 +97,10 @@ async function load(day){
     const source=$("source"),prior=source.value;source.replaceChildren(el("option","全部"));source.firstChild.value="";
     const available=new Map(books.flatMap(b=>b.sources.map(s=>[s.source,s.label||s.source])));
     for(const [id,name] of available){const o=el("option",name);o.value=id;source.append(o);}source.value=available.has(prior)?prior:"";
-    const cat=$("category"),old=cat.value;cat.replaceChildren(el("option","全部"));cat.firstChild.value="";
+    const cat=$("category"),old=cat.value||(
+      new URLSearchParams(location.search).get("recommend")==="1"?KS_RECOMMENDATION:"");
+    cat.replaceChildren(el("option","全部"));cat.firstChild.value="";
+    const featured=el("option","面向ks推荐");featured.value=KS_RECOMMENDATION;cat.append(featured);
     [...new Set(books.map(b=>b.category).filter(Boolean))].sort().forEach(c=>{const o=el("option",c);o.value=c;cat.append(o);});cat.value=old;if(!cat.value)cat.value="";
     history.replaceState(null,"","/daily/"+day);render();
   }catch(e){if(g===generation){$("status").textContent=e.message;$("books").replaceChildren();}}
